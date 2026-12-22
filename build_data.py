@@ -112,7 +112,7 @@ def build_data(source: Path = SOURCE, output: Path = OUTPUT, sample_scale: int =
     carrier_frame = df[["OP_UNIQUE_CARRIER", "UNIQUE_CARRIER_NAME", "CARRIER_TYPE"]].drop_duplicates("OP_UNIQUE_CARRIER")
     carriers = carrier_frame.rename(columns={"OP_UNIQUE_CARRIER": "code", "UNIQUE_CARRIER_NAME": "name", "CARRIER_TYPE": "type"})
     carriers["type"] = carriers["type"].fillna("Other").str.strip().str.lower().map(
-        lambda x: "low-cost" if "low" in x else "regional" if "regional" in x else "legacy" if "legacy" in x else x
+        lambda x: "other" if pd.isna(x) else "low-cost" if "low" in x else "regional" if "regional" in x else "legacy" if "legacy" in x else x
     )
 
     payload: dict[str, Any] = {

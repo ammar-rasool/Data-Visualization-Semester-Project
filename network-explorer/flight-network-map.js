@@ -1,7 +1,8 @@
-import * as topojson from './vendor/topojson-client.js';
+const topojson = window.topojson;
 
-const stylesheetUrl = new URL('./flight-network-map.css', import.meta.url).href;
-const topoUrl = new URL('./vendor/us-states-10m.json', import.meta.url).href;
+const _baseUrl = document.baseURI;
+const stylesheetUrl = new URL('./flight-network-map.css', _baseUrl).href;
+const topoUrl = new URL('./vendor/us-states-10m.json', _baseUrl).href;
 const svg = (name, body) => `<svg viewBox="0 0 24 24" aria-hidden="true"><${name} />${body}</svg>`;
 const icon = (kind) => {
   const shapes = {
@@ -21,7 +22,7 @@ function loadD3() {
   if (globalThis.__airwayD3Promise) return globalThis.__airwayD3Promise;
   globalThis.__airwayD3Promise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = new URL('./vendor/d3.min.js', import.meta.url).href;
+    script.src = new URL('./vendor/d3.min.js', _baseUrl).href;
     script.onload = () => resolve(globalThis.d3);
     script.onerror = () => reject(new Error('Could not load local D3 bundle.'));
     document.head.append(script);
@@ -56,7 +57,7 @@ const SORTED_STATES = Object.entries(US_STATES).sort((a, b) => a[1].localeCompar
  * the bundle a braided appearance. The return value contains only points and
  * can be generated without touching canvas, DOM, or component state.
  */
-export function generateStrandPoints(start, end, count, bend, seed = 0, steps = 18) {
+function generateStrandPoints(start, end, count, bend, seed = 0, steps = 18) {
   const dx = end[0] - start[0], dy = end[1] - start[1];
   const length = Math.hypot(dx, dy) || 1;
   const normal = [-dy / length, dx / length];
@@ -133,6 +134,7 @@ class FlightNetworkMap extends HTMLElement {
             <div class="geo-field"><label for="state-filter">State</label><input id="state-filter" class="geo-filter-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="state-options" placeholder="All states" autocomplete="off"><div class="geo-options state-options" id="state-options" role="listbox" aria-label="States" hidden></div></div>
             <div class="geo-field airport-field"><label for="airport-filter">Airport</label><input id="airport-filter" class="geo-filter-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="airport-options" placeholder="All airports" autocomplete="off"><div class="geo-options airport-options" id="airport-options" role="listbox" aria-label="Airports" hidden></div></div>
           </section>
+          <div class="legend" aria-label="Route color legend"><div class="legend-title"><span>On-time arrival rate</span><span>routes</span></div><div class="legend-bar"></div><div class="legend-ticks"><span>0%</span><span>50%</span><span>100%</span></div><div class="legend-note"><i class="swatch"></i><span>Low sample (&lt; 30 flights)</span></div></div>
           <div class="readout"><span class="coordinates">LAT — / LON —</span><span class="scale">SCALE —</span></div>
           <div class="attribution">Data: BTS On-Time Performance 2025 (2% sample). Map: US Census via us-atlas.</div>
           <div class="zoom-cluster" aria-label="Map controls"><button class="zoom-button zoom-in" aria-label="Zoom in">${icon('plus')}</button><button class="zoom-button zoom-out" aria-label="Zoom out">${icon('minus')}</button><button class="zoom-button fit-us" aria-label="Fit US">${icon('fit')}</button><button class="zoom-button fullscreen" aria-label="Toggle fullscreen">${icon('full')}</button></div>
@@ -152,7 +154,10 @@ class FlightNetworkMap extends HTMLElement {
     this._resize();
     this._loadAssets().then(() => {
       const src = this.getAttribute('data-src');
-      if (src && !this._data) fetch(new URL(src, document.baseURI)).then((r) => { if (!r.ok) throw new Error(`Data request failed: ${r.status}`); return r.json(); }).then((data) => this.setData(data)).catch((error) => this._showError(error));
+      if (src && !this._data) {
+        if (window.FLIGHT_NETWORK_DATA) this.setData(window.FLIGHT_NETWORK_DATA);
+        else fetch(new URL(src, document.baseURI)).then((r) => { if (!r.ok) throw new Error(`Data request failed: ${r.status}`); return r.json(); }).then((data) => this.setData(data)).catch((error) => this._showError(error));
+      }
     }).catch((error) => this._showError(error));
     this.setAttribute('role', 'region');
     this.setAttribute('aria-label', 'Airway domestic flight network map');
@@ -170,7 +175,8 @@ class FlightNetworkMap extends HTMLElement {
 
   async _loadAssets() {
     if (this._d3 && this._topology) return;
-    const [d3, topology] = await Promise.all([loadD3(), fetch(topoUrl).then((r) => { if (!r.ok) throw new Error('Could not load local US map topology.'); return r.json(); })]);
+    const topoPromise = window.US_STATES_TOPO ? Promise.resolve(window.US_STATES_TOPO) : fetch(topoUrl).then((r) => { if (!r.ok) throw new Error('Could not load local US map topology.'); return r.json(); });
+    const [d3, topology] = await Promise.all([loadD3(), topoPromise]);
     this._d3 = d3;
     this._topology = topology;
     this._statesFeature = topojson.feature(topology, topology.objects.states);
@@ -410,11 +416,157 @@ class FlightNetworkMap extends HTMLElement {
   }
 
   _renderCard() {
-    if (!this._selection) return;
-    this._els['card-title'].textContent = this._selection.kind === 'airport'
-      ? `${this._selection.airport.iata} · ${this._selection.airport.name}`
-      : `${this._selection.route.origin} → ${this._selection.route.dest}`;
-    this._els['card-body'].replaceChildren();
+    if (!this._selection || !this._data) return;
+    const body = this._els['card-body'];
+    const MON = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+    const carrierName = (code) => {
+      const c = (this._data.carriers || []).find((x) => (x.code ?? x.id) === code);
+      return c ? (c.name || code) : code;
+    };
+    const kv = (label, value, color) =>
+      `<div class="pop-kv"><span>${escapeHTML(label)}</span><strong${color ? ` style="color:${color}"` : ''}>${escapeHTML(value)}</strong></div>`;
+
+    if (this._selection.kind === 'airport') {
+      const ap = this._selection.airport;
+      this._els['card-title'].textContent = `${ap.iata} · ${ap.name}`;
+      const rows = this._data.routes_agg.filter((r) => {
+        if (r.origin !== ap.iata) return false;
+        if (this._filters.months?.length && !this._filters.months.includes(Number(r.month))) return false;
+        if (this._filters.carriers?.length && !this._filters.carriers.includes(r.carrier)) return false;
+        return true;
+      });
+      let sched = 0, cancelled = 0;
+      const destMap = new Map();
+      for (const r of rows) {
+        sched += r.sampledFlights || 0;
+        cancelled += r.cancelledFlights || 0;
+        destMap.set(r.dest, (destMap.get(r.dest) || 0) + (r.sampledFlights || 0));
+      }
+      const cancelRate = sched > 0 ? `${fmt1.format((cancelled / sched) * 100)}%` : 'N/A';
+      const top5 = [...destMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+      const maxD = top5[0]?.[1] || 1;
+      const bars = top5.map(([code, cnt]) =>
+        `<div class="pop-bar-row"><span>${escapeHTML(code)}</span><div class="pop-bar-track"><div class="pop-bar-fill" style="width:${((cnt / maxD) * 100).toFixed(1)}%;background:#F59E0B"></div></div><span class="num">${fmt.format(cnt)}</span></div>`
+      ).join('') || '<div class="pop-note">No outbound destinations in this view.</div>';
+
+      // Exact outbound DEP_DELAY stats from flight-level flights-kpi.js (no exporter change needed)
+      let depOnTimeRate = 'N/A', depAvg = 'N/A', depMed = 'N/A', depNote = 'DEP_DELAY unavailable.';
+      if (window.FLIGHTS_KPI && window.KPI) {
+        if (!this._kpiTable) this._kpiTable = window.KPI.load(window.FLIGHTS_KPI);
+        const t = this._kpiTable, apIdx = t.meta.airports.findIndex((x) => x.code === ap.iata);
+        if (apIdx >= 0) {
+          const validDep = [];
+          let onTimeDep = 0;
+          const M = t.M;
+          for (let i = 0; i < t.n; i++) {
+            if (t.origin[i] !== apIdx) continue;
+            if (t.cancelled[i] === 1) continue;
+            if (this._filters.months?.length && !this._filters.months.includes(Number(t.month[i]))) continue;
+            if (this._filters.carriers?.length) {
+              const cc = t.meta.carriers[t.carrier[i]]?.code;
+              if (!this._filters.carriers.includes(cc)) continue;
+            }
+            const d = t.dep[i];
+            if (d === M || !Number.isFinite(d)) continue;
+            validDep.push(d);
+            if (d < 15) onTimeDep++;
+          }
+          if (validDep.length > 0) {
+            depOnTimeRate = `${fmt1.format((onTimeDep / validDep.length) * 100)}%`;
+            const sumDep = validDep.reduce((a, b) => a + b, 0);
+            depAvg = `${fmt1.format(sumDep / validDep.length)} min`;
+            validDep.sort((a, b) => a - b);
+            const mid = Math.floor(validDep.length / 2);
+            const medVal = validDep.length % 2 ? validDep[mid] : (validDep[mid - 1] + validDep[mid]) / 2;
+            depMed = `${fmt1.format(medVal)} min`;
+            depNote = `Based on ${fmt.format(validDep.length)} non-cancelled outbound flights with valid DEP_DELAY.`;
+          } else {
+            depNote = 'No valid non-cancelled DEP_DELAY observations in this view.';
+          }
+        }
+      }
+
+      body.innerHTML = `
+        <div class="pop-sec"><div class="pop-id">${escapeHTML(ap.city)}, ${escapeHTML(ap.state)} · Outbound sample</div></div>
+        <div class="pop-sec"><div class="pop-grid">
+          ${kv('Outbound flights', fmt.format(sched), '#38BDF8')}
+          ${kv('Unique destinations', fmt.format(destMap.size))}
+          ${kv('Cancellation rate', cancelRate, '#F87171')}
+          ${kv('On-time dep rate', depOnTimeRate, '#34D399')}
+          ${kv('Avg dep delay', depAvg, '#F59E0B')}
+          ${kv('Median dep delay', depMed)}
+        </div><div class="pop-note">${escapeHTML(depNote)}</div></div>
+        <div class="pop-sec"><div class="pop-h">Top 5 Outbound Destinations</div>${bars}</div>`;
+      return;
+    }
+
+    // ROUTE MODE
+    const rt = this._selection.route;
+    const orig = this._airportByCode.get(rt.origin);
+    const dest = this._airportByCode.get(rt.dest);
+    this._els['card-title'].textContent = `${rt.origin} → ${rt.dest}`;
+    const rows = this._data.routes_agg.filter((r) => {
+      if (r.origin !== rt.origin || r.dest !== rt.dest) return false;
+      if (this._filters.months?.length && !this._filters.months.includes(Number(r.month))) return false;
+      if (this._filters.carriers?.length && !this._filters.carriers.includes(r.carrier)) return false;
+      return true;
+    });
+    let sched = 0, comp = 0, late15 = 0, canc = 0;
+    const bands = new Set();
+    const byMonth = Array.from({ length: 12 }, () => ({ comp: 0, late: 0 }));
+    const byCarrier = new Map();
+    for (const r of rows) {
+      sched += r.sampledFlights || 0;
+      comp += r.completedFlights || 0;
+      late15 += r.late15Flights || 0;
+      canc += r.cancelledFlights || 0;
+      if (r.distanceBand) bands.add(r.distanceBand);
+      const mi = Number(r.month) - 1;
+      if (mi >= 0 && mi < 12) { byMonth[mi].comp += r.completedFlights || 0; byMonth[mi].late += r.late15Flights || 0; }
+      const c = byCarrier.get(r.carrier) || { code: r.carrier, sched: 0, comp: 0, late: 0 };
+      c.sched += r.sampledFlights || 0; c.comp += r.completedFlights || 0; c.late += r.late15Flights || 0;
+      byCarrier.set(r.carrier, c);
+    }
+    const onTimeRate = comp > 0 ? `${fmt1.format(((comp - late15) / comp) * 100)}%` : 'N/A';
+    const cancelRate = sched > 0 ? `${fmt1.format((canc / sched) * 100)}%` : 'N/A';
+
+    // Monthly line chart (#34D399)
+    const W = 280, H = 76, pl = 26, pr = 8, pt = 8, pb = 18, pw = W - pl - pr, ph = H - pt - pb;
+    const pts = byMonth.map((m, i) => m.comp > 0 ? [pl + (i / 11) * pw, pt + ph - ((m.comp - m.late) / m.comp) * ph] : null);
+    const dPath = pts.map((p, i) => p ? `${pts.slice(0, i).some(Boolean) ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}` : '').join(' ');
+    const lineSvg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">
+      <line x1="${pl}" x2="${W - pr}" y1="${pt}" y2="${pt}" stroke="rgba(255,255,255,.12)"/>
+      <line x1="${pl}" x2="${W - pr}" y1="${pt + ph}" y2="${pt + ph}" stroke="rgba(255,255,255,.12)"/>
+      <text x="${pl - 4}" y="${pt + 4}" text-anchor="end" fill="#94A3B8" font-size="9">100%</text>
+      <text x="${pl - 4}" y="${pt + ph + 3}" text-anchor="end" fill="#94A3B8" font-size="9">0%</text>
+      ${dPath ? `<path d="${dPath}" fill="none" stroke="#34D399" stroke-width="1.8"/>` : ''}
+      ${pts.map((p, i) => p ? `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.2" fill="#34D399"/>` : '').join('')}
+      ${MON.map((m, i) => `<text x="${(pl + (i / 11) * pw).toFixed(1)}" y="${H - 4}" text-anchor="middle" fill="#94A3B8" font-size="8.5">${m}</text>`).join('')}
+    </svg>`;
+
+    const cRows = [...byCarrier.values()]
+      .map((c) => ({ ...c, ot: c.comp > 0 ? ((c.comp - c.late) / c.comp) * 100 : -1 }))
+      .sort((a, b) => b.ot - a.ot)
+      .map((c) => `<tr><td>${escapeHTML(carrierName(c.code))}</td><td class="num">${fmt.format(c.sched)}</td><td class="num">${c.ot >= 0 ? fmt1.format(c.ot) + '%' : 'N/A'}</td></tr>`)
+      .join('') || '<tr><td colspan="3" class="pop-note">No airline data</td></tr>';
+
+    body.innerHTML = `
+      <div class="pop-sec">
+        <div class="pop-id">${escapeHTML(orig?.name || rt.origin)} → ${escapeHTML(dest?.name || rt.dest)}</div>
+      </div>
+      <div class="pop-sec"><div class="pop-grid">
+        ${kv('Distance band', bands.size ? [...bands].join(', ') : 'N/A')}
+        ${kv('Scheduled flights', fmt.format(sched), '#38BDF8')}
+        ${kv('Airlines', fmt.format(byCarrier.size))}
+        ${kv('On-time arrival', onTimeRate, '#34D399')}
+        ${kv('Cancellation rate', cancelRate, '#F87171')}
+        ${kv('Median / P90 delay', 'N/A')}
+      </div><div class="pop-note">Per-flight ARR_DELAY &amp; route causes not in routes_agg export.</div></div>
+      <div class="pop-sec"><div class="pop-h">Monthly On-Time Arrival Performance</div>${lineSvg}</div>
+      <div class="pop-sec"><div class="pop-h">Airline Performance on This Route</div>
+        <table class="pop-tbl"><thead><tr><th>Airline</th><th class="num">Flights</th><th class="num">On-time</th></tr></thead><tbody>${cRows}</tbody></table>
+      </div>
+      <div class="pop-sec"><div class="pop-h">Recorded Delay Causes</div><div class="pop-note">Unavailable at route level in current export.</div></div>`;
   }
 
   selectAirport(iata) {
@@ -624,7 +776,7 @@ class FlightNetworkMap extends HTMLElement {
     const ctx = this._contexts[2];
     const size = clamp(10 / this._view.k, 3.5, 10);
     const opacity = clamp((2.8 - this._view.k) / 1.2, 0, 0.55);
-    ctx.save(); ctx.font = `500 ${size}px Barlow, Arial, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.save(); ctx.font = `500 ${size}px 'IBM Plex Sans', system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = `rgba(199, 205, 215, ${opacity})`;
     const occupied = [];
     for (const label of this._stateLabelPoints) {
@@ -686,7 +838,7 @@ class FlightNetworkMap extends HTMLElement {
     const next = clamp(this._view.k * factor, 1, 12);
     const ratio = next / this._view.k;
     this._view.x = x - (x - this._view.x) * ratio; this._view.y = y - (y - this._view.y) * ratio; this._view.k = next;
-    this._constrainView(); this._draw(); this._scheduleRouteCacheRefresh(); this._emit('view-change', { ...this._view });
+    this._constrainView(); this._routeCacheKey = ''; this._draw(); this._emit('view-change', { ...this._view });
   }
 
   _scheduleRouteCacheRefresh() {
@@ -747,7 +899,7 @@ class FlightNetworkMap extends HTMLElement {
     if (this._activePointer?.id === e.pointerId && e.buttons) {
       const dx = x - this._activePointer.x, dy = y - this._activePointer.y;
       if (Math.hypot(dx, dy) > 2) this._activePointer.moved = true;
-      if (this._activePointer.moved) { this._view.x += dx; this._view.y += dy; this._activePointer.x = x; this._activePointer.y = y; this._pointer.dragging = true; this._constrainView(); this._draw(); }
+      if (this._activePointer.moved) { this._view.x += dx; this._view.y += dy; this._activePointer.x = x; this._activePointer.y = y; this._pointer.dragging = true; this._constrainView(); this._routeCacheKey = ''; this._draw(); }
     } else { this._pointer = { x, y, dragging: false }; this._updateHover(x, y); }
   }
 
@@ -853,7 +1005,7 @@ class FlightNetworkMap extends HTMLElement {
 }
 
 if (!customElements.get('flight-network-map')) customElements.define('flight-network-map', FlightNetworkMap);
-export { FlightNetworkMap };
+
 
 window.addEventListener('message', (event) => {
   const map = document.querySelector('flight-network-map');
