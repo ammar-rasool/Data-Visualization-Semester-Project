@@ -1,0 +1,15 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Scratch database and half-written build files
+flights.db
+*.tmp
+
+# Personal helpers, not part of the project
+_backup_before_restructure/
+COMMIT_GUIDE.md
+_commit_and_push.py
+RUN_COMMITS.bat
