@@ -1,6 +1,14 @@
+/*
+ * Dashboard user interface: filters, KPI cards and the four SVG charts.
+ *
+ * All maths lives in kpi-engine.js; this file only draws. The cycle is:
+ *   user picks a filter -> setFilters() updates `state` -> render()
+ *   -> KPI.compute() / KPI.computeCharts() -> every card and chart is redrawn.
+ */
 (function () {
   'use strict';
 
+  // Decode the generated data once; every filter change reuses these arrays.
   var KPI = window.KPI;
   var table = KPI.load(window.FLIGHTS_KPI);
   var meta = table.meta;
@@ -12,14 +20,17 @@
   var nf = new Intl.NumberFormat('en-US');
   var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // Current filter selection (null = "All"). airport and carrier are list indexes.
   var state = { month: null, state: null, airport: null, carrier: null };
   var listeners = [];
   var lastValues = {};
 
   /* ---------- small helpers ---------- */
 
+  // Shorthand for getElementById.
   function $(id) { return document.getElementById(id); }
 
+  // Tiny DOM builder: h('div', {class: 'x', text: 'y'}, [children]).
   function h(tag, attrs, kids) {
     var e = document.createElement(tag);
     if (attrs) Object.keys(attrs).forEach(function (k) {
@@ -37,6 +48,7 @@
     return e;
   }
 
+  // Formatting helpers: show "n/a" instead of NaN or Infinity.
   function fin(v) { return typeof v === 'number' && isFinite(v); }
   function num(v, d) { return fin(v) ? v.toFixed(d) : 'n/a'; }
   function pct(v, d) { return fin(v) ? v.toFixed(d) + '%' : 'n/a'; }
@@ -63,6 +75,7 @@
   /* ---------- tooltip ---------- */
 
   var tip = $('tip');
+  // One shared tooltip, flipped to the other side near the window edge.
   function showTip(nodes, x, y) {
     tip.replaceChildren.apply(tip, nodes);
     tip.hidden = false;
@@ -77,6 +90,7 @@
 
   /* ---------- comparison rows ---------- */
 
+  // A "vs ..." row with arrow and better/worse. higherIsBetter decides the colour.
   function deltaItem(label, cur, ref, unit, higherIsBetter, d, note) {
     var li = h('li', note ? { title: note } : null, [h('span', { text: label })]);
     if (!fin(cur) || !fin(ref)) { li.appendChild(h('b', { text: 'N/A' })); return li; }
@@ -90,6 +104,7 @@
     return li;
   }
 
+  // Month-over-month labels and values, based on the month in focus.
   function priorLabel(r) {
     if (!r.hasPrior) return 'vs prior month';
     return MON[r.focus - 1] + ' vs ' + MON[r.focus - 2];
@@ -101,8 +116,10 @@
 
   /* ---------- cards ---------- */
 
+  // Replace the whole content of one card.
   function setCard(id, kids) { var el = $(id); el.replaceChildren.apply(el, kids.filter(function (c) { return c != null && c !== false; })); }
 
+  // Card 1: share of completed flights under 15 minutes late.
   function renderOnTime(r) {
     var k = r.cur, pr = mom(r, 'on_time');
     var deltas = h('ul', { class: 'deltas' }, [
@@ -124,6 +141,7 @@
     ]);
   }
 
+  // Card 2: cancelled plus non-arrived, out of all scheduled flights.
   function renderDisruption(r) {
     var k = r.cur, pr = mom(r, 'disruption'), tot = k.cancelled + k.non_arrived;
     var body = tot > 0 ? [
@@ -140,6 +158,7 @@
     ].concat(body, state.month ? [h('ul', { class: 'deltas' }, [deltaItem(priorLabel(r), pr[0], pr[1], 'pp', false, 2)])] : []));
   }
 
+  // Card 3: late minutes spread over every completed flight.
   function renderDelay(r) {
     var k = r.cur, pr = mom(r, 'delay_per_flt');
     setCard('k-delay', [
@@ -158,6 +177,7 @@
     ]);
   }
 
+  // Card 4: median and 90th percentile lateness of the late flights.
   function renderSeverity(r) {
     var sev = r.severity, ok = sev.n > 0;
     var stats = ok ? h('div', { class: 'eq' }, [
@@ -191,6 +211,7 @@
     ]);
   }
 
+  // Card 5: the delay cause with the most reported minutes.
   function renderCause(r) {
     var k = r.cur, labels = KPI.CAUSE_LABELS;
     var order = labels.map(function (_, i) { return i; }).sort(function (a, b) { return (fin(k.cause[b]) ? k.cause[b] : -1) - (fin(k.cause[a]) ? k.cause[a] : -1); });
@@ -207,6 +228,7 @@
     ]);
   }
 
+  // Card 6: departure delay minus arrival delay, for flights that left late.
   function renderRecovered(r) {
     var k = r.cur;
     setCard('k-recovered', [
@@ -219,6 +241,7 @@
 
   /* ---------- data table ---------- */
 
+  // Month-by-month table. Not called at present: index.html has no #table element.
   function renderTable(r) {
     var head = h('tr', null, ['Month', 'Scheduled', 'On-time rate', '95% CI', 'Disruption', 'Delay min/flight'].map(function (t) { return h('th', { scope: 'col', text: t }); }));
     var rows = r.monthly.map(function (m, i) {
@@ -234,6 +257,7 @@
 
   /* ---------- filters ---------- */
 
+  // Two-letter code -> full name for the State dropdown.
   var STATE_NAMES = {
     AK:'Alaska',AL:'Alabama',AR:'Arkansas',AZ:'Arizona',CA:'California',CO:'Colorado',CT:'Connecticut',
     DC:'District of Columbia',DE:'Delaware',FL:'Florida',GA:'Georgia',HI:'Hawaii',IA:'Iowa',ID:'Idaho',
@@ -245,12 +269,14 @@
     VA:'Virginia',VI:'U.S. Virgin Islands',VT:'Vermont',WA:'Washington',WI:'Wisconsin',WV:'West Virginia',
     WY:'Wyoming'
   };
+  // Inline SVG icons for the three dropdowns (no icon library).
   var ICONS = {
     state: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>',
     airport: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6"/><path d="M5 10h14l-1.5 5h-11L5 10Z"/><path d="M9 15v7"/><path d="M15 15v7"/><path d="M7 22h10"/></svg>',
     carrier: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.2-1.1.7l-.3.8 5.4 3.4-2.8 2.8-2.6-.6-.8.8 3.2 1.8 1.8 3.2.8-.8-.6-2.6 2.8-2.8 3.4 5.4.8-.3c.5-.2.8-.6.7-1.1Z"/></svg>'
   };
 
+  // The state is the two letters at the end of the city name, e.g. "Atlanta, GA".
   function airportState(a) {
     var m = /,\s*([A-Z]{2})\s*$/.exec(a.city || '');
     return m ? m[1] : 'Other';
@@ -258,6 +284,7 @@
   function stateName(code) { return STATE_NAMES[code] || code; }
   function airportLabel(a) { return a.code + ' · ' + a.city; }
 
+  // Group airport indexes by state so the Airport list can follow the State choice.
   var statesList = [];
   var stateAirports = {};
   meta.airports.forEach(function (a, i) {
@@ -270,6 +297,7 @@
   var sortedCarriers = meta.carriers.map(function (c, i) { return { idx: i, label: c.name }; })
     .sort(function (a, b) { return a.label.localeCompare(b.label); });
 
+  // Custom dropdowns; clicking anywhere else closes them.
   var dds = {};
   function closeAllDD(except) {
     Object.keys(dds).forEach(function (k) {
@@ -321,6 +349,7 @@
     };
   }
 
+  // Create the month buttons and dropdowns once, at start-up.
   function buildControls() {
     var months = $('months');
     ['All'].concat(MON).forEach(function (label, i) {
@@ -334,6 +363,7 @@
     $('reset').addEventListener('click', function () { setFilters({ month: null, state: null, airport: null, carrier: null }); });
   }
 
+  // Make the controls reflect `state` after every change.
   function syncControls() {
     Array.prototype.forEach.call($('months').children, function (b) {
       b.setAttribute('aria-pressed', String((+b.dataset.m || null) === state.month));
@@ -348,6 +378,7 @@
 
   /* ---------- charts (pure SVG, same theme & fonts) ---------- */
 
+  // Same idea as h(), for SVG elements.
   function svgEl(tag, attrs, kids) {
     var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
     if (attrs) Object.keys(attrs).forEach(function (k) {
@@ -357,6 +388,7 @@
     return e;
   }
 
+  // Attach the shared tooltip to a chart mark.
   function bindTip(el, fn) {
     el.classList.add('hit');
     el.addEventListener('pointerenter', function (ev) { showTip(fn(), ev.clientX, ev.clientY); });
@@ -592,12 +624,14 @@
 
   /* ---------- state + render ---------- */
 
+  // The single entry point for every filter change.
   function setFilters(patch) {
     Object.keys(patch).forEach(function (key) { state[key] = patch[key]; });
     render();
     listeners.forEach(function (fn) { fn(getFilters()); });
   }
 
+  // Filters as readable codes (used by window.Dashboard).
   function getFilters() {
     return {
       month: state.month,
@@ -607,6 +641,7 @@
     };
   }
 
+  // Recompute and redraw everything for the current filters.
   function render() {
     var stateSet = null;
     if (state.state && stateAirports[state.state]) {
@@ -636,9 +671,11 @@
     hideTip();
   }
 
+  // Start-up.
   buildControls();
   render();
 
+  // Small public API for the console or a host page. The map does not use it.
   window.Dashboard = {
     setFilters: setFilters,
     getFilters: getFilters,

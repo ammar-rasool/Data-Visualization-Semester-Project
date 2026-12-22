@@ -1,8 +1,23 @@
+/*
+ * <flight-network-map>: a custom element that draws the US route network.
+ *
+ * Four stacked canvases inside a shadow root:
+ *   map-canvas      state outlines (rendered once to a cache, then scaled)
+ *   route-canvas    route arcs, drawn as braided "strands"
+ *   airport-canvas  airport dots, or state names when zoomed out
+ *   hit-canvas      reserved for picking; the real colour-picking buffer is
+ *                   an off-screen canvas (_pickCache)
+ *
+ * Flow: _loadAssets() -> setData() -> _refresh() -> _draw(). Nothing but the
+ * map is drawn until an airport is selected; then its outbound routes appear.
+ */
 const topojson = window.topojson;
 
+// Asset URLs are resolved against the page, which also works from file://.
 const _baseUrl = document.baseURI;
 const stylesheetUrl = new URL('./flight-network-map.css', _baseUrl).href;
 const topoUrl = new URL('./vendor/us-states-10m.json', _baseUrl).href;
+// Inline SVG icons for the map buttons.
 const svg = (name, body) => `<svg viewBox="0 0 24 24" aria-hidden="true"><${name} />${body}</svg>`;
 const icon = (kind) => {
   const shapes = {
@@ -15,8 +30,10 @@ const icon = (kind) => {
   };
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${shapes[kind] ?? ''}</g></svg>`;
 };
+// Escape data before it is inserted with innerHTML.
 const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
+// Use the already-loaded D3, or inject the local copy once.
 function loadD3() {
   if (globalThis.d3?.geoAlbersUsa) return Promise.resolve(globalThis.d3);
   if (globalThis.__airwayD3Promise) return globalThis.__airwayD3Promise;
@@ -30,6 +47,7 @@ function loadD3() {
   return globalThis.__airwayD3Promise;
 }
 
+// Number formats (thin space as thousands separator) and small helpers.
 const integerFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const decimalFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
 const exactPercentFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
@@ -37,6 +55,7 @@ const fmt = { format: (value) => integerFormat.format(value).replaceAll(',', '\u
 const fmt1 = { format: (value) => decimalFormat.format(value).replaceAll(',', '\u202f').replaceAll('-', '−') };
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const routeKey = (a, b) => `${a}>${b}`;
+// State codes for the State finder.
 const US_STATES = {
   AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut',
   DE: 'Delaware', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',
@@ -81,9 +100,11 @@ function generateStrandPoints(start, end, count, bend, seed = 0, steps = 18) {
   return result;
 }
 
+// The component: state, event handling, drawing and popups.
 class FlightNetworkMap extends HTMLElement {
   static get observedAttributes() { return ['data-src', 'theme']; }
 
+  // Set up empty state, the HTML of the component and its event listeners.
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
@@ -148,6 +169,7 @@ class FlightNetworkMap extends HTMLElement {
     this._emit('ready', { version: 1 });
   }
 
+  // Added to the page: watch for resizing, load assets, then the data.
   connectedCallback() {
     this._resizeObserver = new ResizeObserver(() => this._resize());
     this._resizeObserver.observe(this);
@@ -163,16 +185,19 @@ class FlightNetworkMap extends HTMLElement {
     this.setAttribute('aria-label', 'Airway domestic flight network map');
   }
 
+  // Removed from the page: stop observers and timers.
   disconnectedCallback() {
     this._resizeObserver?.disconnect();
     cancelAnimationFrame(this._playFrame);
     clearTimeout(this._routeRedrawTimer);
   }
 
+  // React to a change of the `theme` attribute.
   attributeChangedCallback(name, oldValue, newValue) {
     if (name === 'theme' && oldValue !== newValue) this.dataset.theme = newValue || '';
   }
 
+  // Load D3 and the state shapes (embedded copy first, fetch as fallback).
   async _loadAssets() {
     if (this._d3 && this._topology) return;
     const topoPromise = window.US_STATES_TOPO ? Promise.resolve(window.US_STATES_TOPO) : fetch(topoUrl).then((r) => { if (!r.ok) throw new Error('Could not load local US map topology.'); return r.json(); });
@@ -188,6 +213,7 @@ class FlightNetworkMap extends HTMLElement {
     } else this._draw();
   }
 
+  // Wire buttons, the two search boxes, wheel / pointer / keyboard input.
   _bindUI() {
     const q = (s) => this.shadowRoot.querySelector(s);
     q('.fit-us').addEventListener('click', () => this.fitUS());
@@ -247,12 +273,14 @@ class FlightNetworkMap extends HTMLElement {
     this.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this._cardOpen) this.clearSelection(); });
   }
 
+  // Show a readable message instead of a blank map.
   _showError(error) {
     this._els['empty-state'].hidden = false;
     this._els['empty-state'].textContent = `Map data unavailable: ${error.message}`;
     console.error('[Airway]', error);
   }
 
+  // Accept the generated payload and index airports by code.
   setData(data) {
     if (!data || !Array.isArray(data.airports) || !Array.isArray(data.routes_agg) || !Array.isArray(data.airport_agg)) throw new TypeError('setData expects airports, routes_agg, and airport_agg arrays.');
     this._data = data;
@@ -272,6 +300,7 @@ class FlightNetworkMap extends HTMLElement {
     return this;
   }
 
+  // State finder: list, open, choose, keyboard navigation.
   _renderStateOptions(query = '') {
     const needle = query.trim().toLocaleLowerCase();
     const states = SORTED_STATES.filter(([code, name]) => !needle || `${name} ${code}`.toLocaleLowerCase().includes(needle));
@@ -331,6 +360,7 @@ class FlightNetworkMap extends HTMLElement {
     this._els['airport-filter'].setAttribute('aria-expanded', 'false');
   }
 
+  // Airport finder: filtered by the chosen state and the typed text.
   _renderAirportOptions(query = '', open = false) {
     const needle = query.trim().toLocaleLowerCase();
     const airports = this._airports.filter((airport) => {
@@ -357,6 +387,7 @@ class FlightNetworkMap extends HTMLElement {
     }
   }
 
+  // Picking an airport selects it and flies the camera there.
   _chooseAirport(iata) {
     const airport = this._airportByCode.get(iata);
     if (!airport) return;
@@ -366,6 +397,7 @@ class FlightNetworkMap extends HTMLElement {
     this._flyToAirport(airport);
   }
 
+  // Smooth zoom using d3.interpolateZoom; instant if reduced motion is set.
   _flyToAirport(airport) {
     const point = this._projectAirport(airport);
     if (!point || !this._d3?.interpolateZoom) return;
@@ -393,6 +425,7 @@ class FlightNetworkMap extends HTMLElement {
     } else requestAnimationFrame(tick);
   }
 
+  // Public API: month / carrier / distance-band filters, metric and threshold.
   setFilters(filters = {}) {
     this._filters = { ...this._filters, ...filters };
     this._refresh();
@@ -415,6 +448,7 @@ class FlightNetworkMap extends HTMLElement {
     return this;
   }
 
+  // Popup content. Airport mode: outbound summary. Route mode: route summary.
   _renderCard() {
     if (!this._selection || !this._data) return;
     const body = this._els['card-body'];
@@ -569,6 +603,7 @@ class FlightNetworkMap extends HTMLElement {
       <div class="pop-sec"><div class="pop-h">Recorded Delay Causes</div><div class="pop-note">Unavailable at route level in current export.</div></div>`;
   }
 
+  // Public API: open an airport, close the popup, or zoom back out.
   selectAirport(iata) {
     const airport = this._airportByCode.get(String(iata).toUpperCase());
     if (!airport) return false;
@@ -593,10 +628,12 @@ class FlightNetworkMap extends HTMLElement {
     this._animateView(destination); return this;
   }
 
+  // Dispatch a DOM event that crosses the shadow boundary.
   _emit(type, detail) {
     this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
   }
 
+  // Sum route rows (route x month x carrier) into one record per route.
   _filteredRouteGroups() {
     if (!this._data || !this._selection) return [];
     const groups = new Map();
@@ -626,6 +663,7 @@ class FlightNetworkMap extends HTMLElement {
     })).sort((a, b) => b.estimatedFlights - a.estimatedFlights);
   }
 
+  // Recompute visible routes, redraw, and update an open popup.
   _refresh() {
     if (!this._data) { this._draw(); return; }
     this._routeRevision += 1;
@@ -635,6 +673,7 @@ class FlightNetworkMap extends HTMLElement {
     if (this._cardOpen) this._renderCard();
   }
 
+  // Fit the Albers USA projection to the element and rebuild cached layers.
   _resize() {
     if (!this._els) return;
     const rect = this.getBoundingClientRect();
@@ -666,6 +705,7 @@ class FlightNetworkMap extends HTMLElement {
 
   _stateFeature() { return this._statesFeature; }
 
+  // Draw all layers for the current view.
   _draw() {
     if (!this._size.width || !this._size.height) return;
     this._drawMap(); this._drawRoutes(); this._drawAirports(); this._drawScale();
@@ -674,6 +714,7 @@ class FlightNetworkMap extends HTMLElement {
 
   _prepare(ctx) { ctx.setTransform(this._size.dpr, 0, 0, this._size.dpr, 0, 0); ctx.clearRect(0, 0, this._size.width, this._size.height); }
 
+  // Background and states, copied from the cache with the current zoom and pan.
   _drawMap() {
     const ctx = this._contexts[0]; this._prepare(ctx); ctx.fillStyle = '#06080C'; ctx.fillRect(0, 0, this._size.width, this._size.height);
     if (!this._projection || !this._d3) return;
@@ -697,6 +738,9 @@ class FlightNetworkMap extends HTMLElement {
     this._mapCacheKey = key;
   }
 
+  // Arcs. Strand count = estimated flights / 50 (1 to 12). Colour = on-time rate;
+  // grey if fewer than 30 sampled flights. Also paints the hidden picking canvas,
+  // where every route has a unique colour, so a click can be mapped to a route.
   _drawRoutes() {
     const ctx = this._contexts[1], pick = this._contexts[3];
     if (!this._projection) return;
@@ -754,6 +798,7 @@ class FlightNetworkMap extends HTMLElement {
     ctx.drawImage(this._routeCache, 0, 0, this._size.width, this._size.height);
   }
 
+  // Airport dots from zoom 2.8; a Delaunay index finds the nearest one quickly.
   _drawAirports() {
     const ctx = this._contexts[2]; this._prepare(ctx);
     if (!this._projection) return;
@@ -772,6 +817,7 @@ class FlightNetworkMap extends HTMLElement {
     if (this._view.k < 2.8) this._drawStateLabels();
   }
 
+  // State names when zoomed out, skipping any that would overlap.
   _drawStateLabels() {
     const ctx = this._contexts[2];
     const size = clamp(10 / this._view.k, 3.5, 10);
@@ -790,6 +836,7 @@ class FlightNetworkMap extends HTMLElement {
     ctx.restore();
   }
 
+  // 0 -> dark red (mostly late) ... 1 -> amber (mostly on time).
   _heatColor(value) {
     const stops = [[58, 24, 18], [145, 39, 18], [220, 73, 23], [255, 143, 45], [255, 205, 83]];
     const x = clamp(value, 0, 1) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)), t = x - i;
@@ -797,6 +844,7 @@ class FlightNetworkMap extends HTMLElement {
     return `rgb(${rgb.join(',')})`;
   }
 
+  // Unique RGB per route index, for click and hover detection.
   _colorForPick(id) {
     const value = id - 1, r = (value % 250) + 1, g = (Math.floor(value / 250) % 250) + 1, b = 255;
     return { r, g, b, key: `${r},${g},${b}` };
@@ -804,6 +852,7 @@ class FlightNetworkMap extends HTMLElement {
 
   _projectAirport(airport) { return airport && this._projection ? this._projection([Number(airport.lon), Number(airport.lat)]) : null; }
 
+  // Scale bar text in miles.
   _drawScale() {
     if (!this._projection) return;
     const center = this._projection.invert([(this._size.width / 2 - this._view.x) / this._view.k, (this._size.height / 2 - this._view.y) / this._view.k]);
@@ -817,11 +866,13 @@ class FlightNetworkMap extends HTMLElement {
     this._els.scale.textContent = `SCALE  ${suffix} / ${Math.round(widthPx)} px`;
   }
 
+  // Screen pixel -> longitude / latitude.
   _screenToGeo(x, y) {
     const p = this._projection?.invert([(x - this._view.x) / this._view.k, (y - this._view.y) / this._view.k]);
     return p && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? p : null;
   }
 
+  // Keep the country from being dragged off screen.
   _constrainView() {
     if (!this._projection) return;
     const bounds = this._usBounds;
@@ -834,6 +885,7 @@ class FlightNetworkMap extends HTMLElement {
     this._view.y = clampAxis(this._view.y, bounds[0][1], bounds[1][1], this._size.height);
   }
 
+  // Zoom around a point, limited to 1x-12x.
   _zoomAt(x, y, factor) {
     const next = clamp(this._view.k * factor, 1, 12);
     const ratio = next / this._view.k;
@@ -854,6 +906,7 @@ class FlightNetworkMap extends HTMLElement {
     requestAnimationFrame(tick);
   }
 
+  // Mouse and touch: drag to pan, pinch to zoom, click to select.
   _onPointerDown(e) {
     if (e.target.closest('.ui')) return;
     this._els.shell.setPointerCapture(e.pointerId);
@@ -933,6 +986,7 @@ class FlightNetworkMap extends HTMLElement {
     this._pointer = { x, y, dragging: false };
   }
 
+  // Keyboard: +/- to zoom, arrows to pan.
   _onKeyDown(e) {
     if (e.target.matches('input,select,button')) return;
     const delta = 80;
@@ -946,6 +1000,7 @@ class FlightNetworkMap extends HTMLElement {
     e.preventDefault(); this._constrainView(); this._draw(); this._emit('view-change', { ...this._view });
   }
 
+  // Hit testing for hover tooltips and clicks.
   _nearestAirport(x, y) {
     if (!this._airportDelaunay || this._view.k < 2.8) return null;
     const worldX = (x - this._view.x) / this._view.k, worldY = (y - this._view.y) / this._view.k;
@@ -980,6 +1035,7 @@ class FlightNetworkMap extends HTMLElement {
     else this.clearSelection();
   }
 
+  // Unused leftover from an earlier search box; kept unchanged.
   _searchAirports(query) {
     const q = query.trim().toLowerCase(), results = this._els['airport-results'];
     if (!q) { results.hidden = true; this._els['airport-search'].setAttribute('aria-expanded', 'false'); return; }
@@ -988,6 +1044,7 @@ class FlightNetworkMap extends HTMLElement {
     results.hidden = false; this._els['airport-search'].setAttribute('aria-expanded', 'true');
   }
 
+  // Popup open / close, returning keyboard focus afterwards.
   _openCard() {
     this._lastFocused = this.shadowRoot.activeElement || this._els.shell;
     this._cardOpen = true; this._els['info-card'].classList.remove('collapsed'); this._els['info-card'].classList.add('open');
@@ -999,14 +1056,17 @@ class FlightNetworkMap extends HTMLElement {
     if (this._lastFocused?.isConnected && this.contains(this._lastFocused)) this._lastFocused.focus(); else this._els.shell.focus();
   }
 
+  // Fullscreen button.
   async _toggleFullscreen() {
     try { if (!document.fullscreenElement) await this.requestFullscreen(); else await document.exitFullscreen(); } catch { /* Fullscreen can be blocked by an embed policy. */ }
   }
 }
 
+// Register the element once.
 if (!customElements.get('flight-network-map')) customElements.define('flight-network-map', FlightNetworkMap);
 
 
+// Optional remote control when embedded: only messages from the parent page.
 window.addEventListener('message', (event) => {
   const map = document.querySelector('flight-network-map');
   if (!map || event.source !== window.parent || window.parent === window) return;
@@ -1025,6 +1085,7 @@ window.addEventListener('message', (event) => {
   } catch (error) { console.error('[Airway postMessage]', error); }
 });
 
+// Forward map events to the parent page.
 for (const type of ['airport-select', 'route-select', 'selection-clear', 'view-change', 'filters-change']) {
   document.addEventListener(type, (event) => {
     if (window.parent === window) return;

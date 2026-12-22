@@ -15,8 +15,10 @@
 (function (root) {
   'use strict';
 
+  // z-score used for all confidence intervals.
   var Z = 1.959964; // 95% two-sided
 
+  // Minimum sample sizes, so tiny groups are not ranked or over-read.
   var MIN = {
     carrier: 300,        // completed flights before a carrier is ranked or used as a peer
     airport: 100,
@@ -27,11 +29,13 @@
     peerCarriers: 3      // a "median carrier" needs at least this many qualifying carriers
   };
 
+  // The five BTS delay causes: data column keys and display labels (same order).
   var CAUSE_KEYS = ['carrier_delay', 'weather_delay', 'nas_delay', 'security_delay', 'late_aircraft_delay'];
   var CAUSE_LABELS = ['Carrier', 'Weather', 'NAS', 'Security', 'Late aircraft'];
 
   /* ---------- loading ---------- */
 
+  // Turn a base64 string back into a typed array (atob in browsers, Buffer in Node).
   function decode(b64, Type) {
     var bytes;
     if (typeof atob === 'function') {
@@ -44,6 +48,7 @@
     return new Type(bytes.buffer, 0, bytes.length / Type.BYTES_PER_ELEMENT);
   }
 
+  // Unpack window.FLIGHTS_KPI into one typed array per column; row i = flight i.
   function load(raw) {
     var c = raw.cols;
     return {
@@ -64,11 +69,13 @@
 
   /* ---------- sums (the notebook's totals()) ---------- */
 
+  // Running totals. Every KPI is derived from these, so they can be added together.
   function newSums() {
     return { N: 0, cancelled: 0, nonArr: 0, completed: 0, onTime: 0, late: 0,
              lateMin: 0, lateMinSq: 0, leftLate: 0, rec: 0, recSq: 0, cause: [0, 0, 0, 0, 0] };
   }
 
+  // Add flight i to a set of totals: causes, then cancelled / non-arrived / completed.
   function addRow(s, t, i) {
     var M = t.M;
     s.N++;
@@ -83,6 +90,7 @@
     if (d !== M && d >= 15) { var r = d - a; s.leftLate++; s.rec += r; s.recSq += r * r; }
   }
 
+  // Add several sets of totals (12 months -> one year).
   function merge(list) {
     var out = newSums();
     list.forEach(function (s) {
@@ -98,6 +106,7 @@
 
   /* ---------- KPIs (the notebook's kpis()) ---------- */
 
+  // Totals -> the KPI values shown on the cards.
   function kpis(s) {
     var k = {};
     k.n_scheduled = s.N;
@@ -154,6 +163,7 @@
     return [sorted[lo], sorted[hi]];
   }
 
+  // Int16Array sorts numerically, unlike a plain JavaScript array.
   function sortedCopy(arr) { return Int16Array.from(arr).sort(); }
 
   /* ---------- one pass over the table for a filter ---------- */
@@ -340,6 +350,7 @@
     };
   }
 
+  // Public API: window.KPI in the browser, module.exports in Node.
   var api = {
     load: load, compute: compute, computeCharts: computeCharts, kpis: kpis, wilson: wilson, meanCI: meanCI,
     quantile: quantile, medianCI: medianCI, MIN: MIN, CAUSE_KEYS: CAUSE_KEYS, CAUSE_LABELS: CAUSE_LABELS
