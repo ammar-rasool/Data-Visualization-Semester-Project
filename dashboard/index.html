@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>US Aviation Performance Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <h1>US Aviation Performance Dashboard</h1>
+      <p class="subtitle">U.S. DEPARTMENT OF TRANSPORTATION &middot; BUREAU OF TRANSPORTATION STATISTICS &middot; 2025</p>
+    </header>
+
+    <section class="filters" aria-label="Filters">
+      <div class="months" id="months" role="group" aria-label="Month"></div>
+      <div class="controls">
+        <div class="dd" id="dd-state"></div>
+        <div class="dd" id="dd-airport"></div>
+        <div class="dd" id="dd-carrier"></div>
+        <button class="reset-btn" id="reset" type="button">Reset filters</button>
+      </div>
+    </section>
+
+    <div class="notice" id="notice" role="status"></div>
+
+    <main class="board" id="board">
+      <p class="loading" id="loading">Loading flight data…</p>
+
+      <article class="kpi hero span-6" id="k-ontime"></article>
+      <article class="kpi span-3" id="k-disruption"></article>
+      <article class="kpi span-3" id="k-delay"></article>
+      <article class="kpi span-4" id="k-severity"></article>
+      <article class="kpi span-4" id="k-cause"></article>
+      <article class="kpi span-4" id="k-recovered"></article>
+
+      <article class="kpi chart-card span-6" id="c-monthly"></article>
+      <article class="kpi chart-card span-6" id="c-airlines"></article>
+      <article class="kpi chart-card span-6" id="c-causes"></article>
+      <article class="kpi chart-card span-6" id="c-outcomes"></article>
+    </main>
+
+    <section class="map-section" aria-label="Flight Network Explorer">
+      <div class="map-head">
+        <h2>US Flight Network Explorer</h2>
+      </div>
+      <div class="map-frame-wrap">
+        <iframe class="map-frame" src="../network-explorer/index.html" title="Airway US domestic flight network explorer" loading="lazy"></iframe>
+      </div>
+    </section>
+  </div>
+  <div class="tip" id="tip" role="tooltip" hidden></div>
+
+  <script src="data/flights-kpi.js"></script>
+  <script src="kpi-engine.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>
