@@ -2,7 +2,7 @@
 
 ## Source and sample meaning
 
-`build_data.py` reads only `Data/Processed/Preprocessed_And_Feature_Engineered_Dataset_2025.csv`. It writes a new, compact file at `network-explorer/data/flight-network-2025.json`; it does not rewrite or move the source. The supplied source has 139,989 sampled rows for months 1–12 of 2025 and is described by the project as a 2% stratified sample. The default expansion factor is `SAMPLE_SCALE = 50`. Expanded counts are estimates, not observed totals. The component must not claim the expansion reconstructs the underlying complete population exactly.
+`pipeline/build_network_data.py` reads `Data/Processed/Preprocessed_And_Feature_Engineered_Dataset_2025.csv`. (plus `Data/Raw/MASTER_CORD.csv` for official airport names). It writes a compact `network-explorer/data/flight-network-2025.json` and an identical `.js` copy that the map page loads; it does not rewrite or move the source. The supplied source has 139,989 sampled rows for months 1–12 of 2025 and is described by the project as a 2% stratified sample. The default expansion factor is `SAMPLE_SCALE = 50`. Expanded counts are estimates, not observed totals. The component must not claim the expansion reconstructs the underlying complete population exactly.
 
 ## JSON root
 
@@ -10,7 +10,7 @@
 - `source`: provenance label.
 - `sampleScale`: configurable positive integer (default 50).
 - `sampledRows`: source-row count.
-- `airports`: unique endpoints; entries have `id` (BTS airport ID), `iata`, `name`, `city`, `state`, `lat`, and `lon`. The builder sorts entries by airport `name` alphabetically, then IATA code. Airports outside the Albers USA projection remain in this directory and in aggregates; only their map marks are omitted from the map and its picker.
+- `airports`: unique endpoints; entries have `id` (BTS airport ID), `iata`, `name`, `city`, `state`, `lat`, and `lon`. The builder sorts entries by airport `name` alphabetically (ignoring case), then IATA code. Airports outside the Albers USA projection remain in this directory and in aggregates; only their map marks are omitted from the map and its picker.
 - `routes_agg`: one row per origin, destination, month, carrier, and distance band. `sampledFlights` counts input rows. `completedFlights` counts non-cancelled rows with `ARR_DELAY` present. `late15Flights` counts completed rows with arrival delay at least 15 minutes. `delayMinutes` sums arrival delay minutes only for those 15+ minute late completed rows. `cancelledFlights` sums the source cancellation flag. Also contains `origin`, `dest`, `month`, `carrier`, `distanceBand`, `originId`, and `destId`.
 - `airport_agg`: one row per airport, month, carrier (outer union of observed origin-departure and completed destination-arrival groups). `departures` counts scheduled source rows departing that airport. `cancelledDepartures` counts their cancellation flags. `arrivals` counts non-cancelled rows with arrival delay present; `arrivals15Late` counts arrivals with `ARR_DELAY >= 15`; `arrivalDelayMinutes` sums delay minutes only for 15+ minute late arrivals.
 - `carriers`: `code`, display `name`, and normalized `type` where recognized (`legacy`, `low-cost`, `regional`). Unknown source categories are retained as lower-case labels.
@@ -31,4 +31,4 @@ Airport arrivals contain `causeCarrierMinutes`, `causeWeatherMinutes`, `causeNas
 
 ## Aggregate verification
 
-Run `python build_data.py`, then `python -m unittest tests.check_aggregates -v`. The independent checks compare source rows with exported route/airport aggregates for: sampled flight count, completed flights, cancelled departures, arrivals 15+ minutes late, and cause minutes. These are sample counts unless explicitly scaled for display.
+Run `python run_dashboard.py --check`, or `python -m unittest tests.check_aggregates -v` on already built files. The independent checks compare source rows with exported route/airport aggregates for: sampled flight count, completed flights, cancelled departures, arrivals 15+ minutes late, and cause minutes. These are sample counts unless explicitly scaled for display.

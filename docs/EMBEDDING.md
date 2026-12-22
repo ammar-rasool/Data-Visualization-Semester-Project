@@ -1,16 +1,23 @@
 # Embedding Airway Network Explorer
 
-The explorer is a framework-neutral custom element. The base package has no build step and makes no runtime network requests. Serve the containing files over HTTP(S); browser module imports and local JSON fetches do not work reliably from `file://`.
+The explorer is a framework-neutral custom element with no build step. Its libraries and data are local files loaded with classic `<script>` tags, so it works over HTTP and when opened from disk. The only remote request is for the IBM Plex Sans font, which falls back to a system font when offline.
 
 ## Plain HTML
 
-Copy the complete `network-explorer/` directory to your static host and include:
+Copy the complete `network-explorer/` directory to your static host. `network-explorer/index.html` is the reference page; load the scripts in this order:
 
 ```html
-<link rel="stylesheet" href="./network-explorer/flight-network-map.css">
-<script type="module" src="./network-explorer/flight-network-map.js"></script>
-<flight-network-map data-src="./network-explorer/data/flight-network-2025.json"></flight-network-map>
-<script type="module">
+<script src="./vendor/d3.min.js"></script>
+<script src="./vendor/topojson-client.global.js"></script>
+<script src="./vendor/us-states-10m.js"></script>
+<script src="./data/flight-network-2025.js"></script>
+<!-- Optional: only the airport popup's departure-delay figures need these two -->
+<script src="../dashboard/data/flights-kpi.js"></script>
+<script src="../dashboard/kpi-engine.js"></script>
+<script src="./flight-network-map.js" defer></script>
+
+<flight-network-map data-src="./data/flight-network-2025.json"></flight-network-map>
+<script>
   const map = document.querySelector('flight-network-map');
   map.addEventListener('airport-select', event => console.log(event.detail));
   map.addEventListener('route-select', event => console.log(event.detail));
@@ -20,7 +27,7 @@ Copy the complete `network-explorer/` directory to your static host and include:
 </script>
 ```
 
-The `data-src` path is relative to the page. Alternatively, fetch JSON in the host and pass it to `map.setData(data)`.
+With `data-src` set, the element uses `window.FLIGHT_NETWORK_DATA` from the data script if present and otherwise fetches the JSON at that path. You can also pass another object to `map.setData(data)`.
 
 ## Dash iframe
 
@@ -58,7 +65,7 @@ Serve the files as static assets, include the stylesheet once, and import the mo
 
 - Properties/methods: `setData(data)`, `setFilters({months, carriers, distanceBands})`, `setMetric('volume'|'delayRate'|'avgDelay')`, `setThreshold(n)`, `selectAirport(iata)`, `clearSelection()`, `fitUS()`.
 - DOM events bubble and are composed across the shadow root: `airport-select`, `route-select`, `selection-clear`, `view-change`, `filters-change`. Payload is available at `event.detail`; selection details contain the selected airport or route and current filters where applicable.
-- The single popup is intentionally empty apart from the selected feature title. Its content is reserved for the next student-defined iteration; no chart or metric section is mounted yet.
+- One popup serves both selections. An airport shows outbound flights, destinations, cancellation rate, departure-delay figures and the top five destinations. A route shows flights, airlines, on-time and cancellation rates, a monthly chart and a per-airline table; median/P90 delay and delay causes are not available per route.
 - Routes are hidden before airport selection. Selecting an airport reveals only its outbound routes; selecting a route replaces the same popup. `setMetric` is accepted for API compatibility, but route color remains fixed to the late-completed percentage. `setThreshold` filters the selected airport's routes by estimated flights.
 - The top-left state picker is alphabetized. Choosing a state opens an alphabetized airport list for that state; with “All states”, the airport list covers the whole mapped network. The list shows five rows at once and scrolls for the remaining names. Choosing an airport performs a smooth zoom-to-location, opens the shared popup, and displays its outgoing routes.
 
