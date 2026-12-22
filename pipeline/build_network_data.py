@@ -1,20 +1,31 @@
-"""Build compact local JSON aggregates for the Airway Network Explorer.
+"""Stage 4b: build the aggregates behind the flight network map.
 
-The input is the already-sampled BTS-derived dataset. Outputs stay under
-network-explorer/data and never modify the original source or processing files.
+Reads  Data/Processed/Preprocessed_And_Feature_Engineered_Dataset_2025.csv
+Writes network-explorer/data/flight-network-2025.json  (used by tests / servers)
+       network-explorer/data/flight-network-2025.js    (used by the map page)
+
+Both files hold the same payload. The .js copy assigns it to
+window.FLIGHT_NETWORK_DATA so the map also works when index.html is opened
+straight from disk, where browsers refuse to fetch() a local .json file.
+
+The source dataset is only read, never modified.
 """
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
-SOURCE = ROOT / "Data" / "Processed" / "Preprocessed_And_Feature_Engineered_Dataset_2025.csv"
-OUTPUT = ROOT / "network-explorer" / "data" / "flight-network-2025.json"
-SAMPLE_SCALE = 50
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # allow direct runs
+from pipeline import config  # noqa: E402
+
+SOURCE = config.SOURCE
+OUTPUT = config.NETWORK_JSON
+SAMPLE_SCALE = config.SAMPLE_SCALE
+# Output field name -> source column, one pair per BTS delay cause.
 CAUSE_COLUMNS = {
     "causeCarrierMinutes": "CARRIER_DELAY",
     "causeWeatherMinutes": "WEATHER_DELAY",
@@ -35,11 +46,13 @@ def _airport_records(df: pd.DataFrame) -> list[dict[str, Any]]:
     origin.columns = ["id", "iata", "cityFull", "state", "lat", "lon"]
     dest = df[["DEST_AIRPORT_ID", "DEST", "DEST_CITY_NAME", "DEST_STATE", "DEST_LATITUDE", "DEST_LONGITUDE"]].copy()
     dest.columns = origin.columns
+    # Stack both ends of every flight, then keep one row per airport id.
     airports = pd.concat([origin, dest], ignore_index=True).drop_duplicates("id")
     airports["id"] = airports["id"].astype("Int64")
     airports["name"] = airports["cityFull"].fillna(airports["iata"])
     airports["city"] = airports["cityFull"].fillna("").str.split(",").str[0].str.strip()
-    master_path = ROOT / "Data" / "Raw" / "MASTER_CORD.csv"
+    # Prefer the official airport name from the lookup table when available.
+    master_path = config.MASTER_CORD
     if master_path.exists():
         master = pd.read_csv(master_path, usecols=["AIRPORT_ID", "DISPLAY_AIRPORT_NAME"])
         master = master.rename(columns={"AIRPORT_ID": "id", "DISPLAY_AIRPORT_NAME": "name"})
@@ -47,7 +60,9 @@ def _airport_records(df: pd.DataFrame) -> list[dict[str, Any]]:
         master["id"] = pd.to_numeric(master["id"], errors="coerce").astype("Int64")
         airports = airports.drop(columns="name").merge(master.drop_duplicates("id"), on="id", how="left")
         airports["name"] = airports["name"].fillna(airports["iata"])
-    airports = airports.drop(columns="cityFull").sort_values(["name", "iata"], kind="stable")
+    # Case-insensitive sort, so "MBS International" does not jump ahead of "Mahlon".
+    airports = airports.drop(columns="cityFull").sort_values(
+        ["name", "iata"], key=lambda column: column.str.casefold(), kind="stable")
     return _records(airports[["id", "iata", "name", "city", "state", "lat", "lon"]])
 
 
@@ -67,14 +82,17 @@ def build_data(source: Path = SOURCE, output: Path = OUTPUT, sample_scale: int =
     if missing:
         raise ValueError(f"Source is missing required columns: {', '.join(sorted(missing))}")
 
+    # Make types predictable before doing any arithmetic.
     df["MONTH"] = pd.to_numeric(df["MONTH"], errors="coerce").astype("Int64")
     df["CANCELLED"] = pd.to_numeric(df["CANCELLED"], errors="coerce").fillna(0).astype("int8")
     df["ARR_DELAY"] = pd.to_numeric(df["ARR_DELAY"], errors="coerce")
     df["ARR_DEL15"] = pd.to_numeric(df["ARR_DEL15"], errors="coerce").fillna(0).astype("int8")
+    # completed = flew and has an arrival time; late15 = 15+ minutes late.
     df["completed"] = df["CANCELLED"].eq(0) & df["ARR_DELAY"].notna()
     df["late15"] = df["completed"] & df["ARR_DELAY"].ge(15)
     df["arrivalDelayMinutes"] = df["ARR_DELAY"].where(df["late15"], 0).fillna(0)
 
+    # Table 1: one row per route, month, airline and distance band (the arcs).
     route_keys = ["ORIGIN", "DEST", "MONTH", "OP_UNIQUE_CARRIER", "DISTANCE_BAND"]
     routes = df.groupby(route_keys, dropna=False).agg(
         sampledFlights=("OP_UNIQUE_CARRIER", "size"),
@@ -91,6 +109,7 @@ def build_data(source: Path = SOURCE, output: Path = OUTPUT, sample_scale: int =
     routes["sampledFlights"] = routes["sampledFlights"].astype(int)
     route_json = _records(routes)
 
+    # Table 2: per airport, month and airline - departures and arrivals.
     dep = df.groupby(["ORIGIN", "MONTH", "OP_UNIQUE_CARRIER"], dropna=False).agg(
         departures=("OP_UNIQUE_CARRIER", "size"),
         cancelledDepartures=("CANCELLED", "sum"),
@@ -109,6 +128,7 @@ def build_data(source: Path = SOURCE, output: Path = OUTPUT, sample_scale: int =
     airport_agg = dep.merge(arrival_agg, on=["airport", "month", "carrier"], how="outer").fillna(0)
     airport_json = _records(airport_agg)
 
+    # Table 3: airline names and types (legacy / low-cost / regional).
     carrier_frame = df[["OP_UNIQUE_CARRIER", "UNIQUE_CARRIER_NAME", "CARRIER_TYPE"]].drop_duplicates("OP_UNIQUE_CARRIER")
     carriers = carrier_frame.rename(columns={"OP_UNIQUE_CARRIER": "code", "UNIQUE_CARRIER_NAME": "name", "CARRIER_TYPE": "type"})
     carriers["type"] = carriers["type"].fillna("Other").str.strip().str.lower().map(
@@ -125,13 +145,18 @@ def build_data(source: Path = SOURCE, output: Path = OUTPUT, sample_scale: int =
         "airport_agg": airport_json,
         "carriers": _records(carriers.sort_values("code")),
     }
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    config.write_atomic(output, text)
+    config.write_atomic(output.with_suffix(".js"), "window.FLIGHT_NETWORK_DATA = " + text + ";\n")
     return payload
 
 
-if __name__ == "__main__":
+def main() -> None:
     data = build_data()
-    print(f"Wrote {OUTPUT.relative_to(ROOT)}: {data['sampledRows']:,} sampled flights, "
+    print(f"Wrote {config.relative(OUTPUT)} and .js: {data['sampledRows']:,} sampled flights, "
           f"{len(data['airports']):,} airports, {len(data['routes_agg']):,} route rows, "
           f"scale x{data['sampleScale']}.")
+
+
+if __name__ == "__main__":
+    main()

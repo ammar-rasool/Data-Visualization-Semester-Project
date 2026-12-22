@@ -1,0 +1,7 @@
+# Needed to build and check the dashboard data
+pandas>=2.0
+numpy>=1.24
+
+# Only needed for the notebooks and for --from-raw
+jupyter>=1.0
+ipywidgets>=8.0

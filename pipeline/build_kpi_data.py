@@ -1,4 +1,4 @@
-"""Build the flight-level table that powers the KPI dashboard.
+"""Stage 4a: build the flight-level table that powers the KPI dashboard.
 
 Reads  Data/Processed/Preprocessed_And_Feature_Engineered_Dataset_2025.csv
 Writes dashboard/data/flights-kpi.js
@@ -15,27 +15,36 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
-SOURCE = ROOT / "Data" / "Processed" / "Preprocessed_And_Feature_Engineered_Dataset_2025.csv"
-OUTPUT = ROOT / "dashboard" / "data" / "flights-kpi.js"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # allow direct runs
+from pipeline import config  # noqa: E402
 
+SOURCE = config.SOURCE
+OUTPUT = config.KPI_OUTPUT
+
+# Int16 marker for "no value". It must match what kpi-engine.js checks for.
 MISSING = -32768
+# The five delay causes BTS reports (filled only for flights 15+ minutes late).
 CAUSES = ["CARRIER_DELAY", "WEATHER_DELAY", "NAS_DELAY", "SECURITY_DELAY", "LATE_AIRCRAFT_DELAY"]
+# Distance bands in display order; the position in this list is the stored code.
 BAND_ORDER = ["<500 mi", "500-999 mi", "1,000-1,499 mi", "1,500-2,499 mi", "2,500+ mi"]
+# Only the columns the dashboard needs are read, which keeps the file small.
 USE = ["MONTH", "OP_UNIQUE_CARRIER", "UNIQUE_CARRIER_NAME", "ORIGIN", "ORIGIN_CITY_NAME",
        "DEST", "DEST_CITY_NAME", "DEP_DELAY", "ARR_DELAY", "CANCELLED", "DISTANCE_BAND", *CAUSES]
 
 
 def b64(array: np.ndarray) -> str:
+    """Encode a typed array's raw bytes as text so it can live inside a .js file."""
     return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode("ascii")
 
 
 def int16_with_missing(series: pd.Series) -> np.ndarray:
+    """Convert a column of whole minutes to Int16, with MISSING for blanks."""
     values = series.to_numpy(dtype="float64")
     nan = np.isnan(values)
     assert np.all(values[~nan] == np.round(values[~nan])), f"{series.name} has non-integer minutes"
@@ -45,14 +54,17 @@ def int16_with_missing(series: pd.Series) -> np.ndarray:
 
 
 def build() -> dict:
+    """Return the compact, column-oriented payload read by the browser."""
     df = pd.read_csv(SOURCE, usecols=USE, low_memory=False)
     n = len(df)
 
+    # Text columns are replaced by small integer codes plus one lookup list each.
     carriers = (df.drop_duplicates("OP_UNIQUE_CARRIER")
                   .sort_values("OP_UNIQUE_CARRIER")[["OP_UNIQUE_CARRIER", "UNIQUE_CARRIER_NAME"]])
     carrier_codes = carriers["OP_UNIQUE_CARRIER"].tolist()
     carrier_idx = {c: i for i, c in enumerate(carrier_codes)}
 
+    # Airports appear as origin or destination; collect each one once.
     city = {}
     for code, name in zip(df["ORIGIN"], df["ORIGIN_CITY_NAME"]):
         city.setdefault(code, name)
@@ -64,6 +76,7 @@ def build() -> dict:
     assert set(df["DISTANCE_BAND"].dropna().unique()) <= set(BAND_ORDER)
     band_idx = {b: i for i, b in enumerate(BAND_ORDER)}
 
+    # One entry per flight column. Nothing is aggregated here.
     cols = {
         "month":     b64(df["MONTH"].to_numpy("<i1")),
         "carrier":   b64(df["OP_UNIQUE_CARRIER"].map(carrier_idx).to_numpy("<i2")),
@@ -90,10 +103,9 @@ def build() -> dict:
 
 def main() -> None:
     data = build()
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text("window.FLIGHTS_KPI = " + json.dumps(data, separators=(",", ":")) + ";\n", encoding="utf-8")
+    config.write_atomic(OUTPUT, "window.FLIGHTS_KPI = " + json.dumps(data, separators=(",", ":")) + ";\n")
     kb = OUTPUT.stat().st_size / 1024
-    print(f"Wrote {OUTPUT.relative_to(ROOT)}  rows={data['n']:,}  carriers={len(data['carriers'])}  "
+    print(f"Wrote {config.relative(OUTPUT)}  rows={data['n']:,}  carriers={len(data['carriers'])}  "
           f"airports={len(data['airports'])}  size={kb:,.0f} KB")
 
 

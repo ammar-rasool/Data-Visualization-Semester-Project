@@ -1,6 +1,17 @@
 <!doctype html>
+<!--
+  US Aviation Performance Dashboard (entry page).
+  This file is only the skeleton. The scripts at the bottom fill it in:
+    data/flights-kpi.js     one row per sampled flight (generated)
+    data/build-manifest.js  counts to verify against (generated)
+    kpi-engine.js           filtering and KPI maths, no DOM
+    dashboard.js            cards, charts, filters
+    health-check.js         start-up self-test
+  The map is a separate page embedded in an iframe.
+-->
 <html lang="en">
 <head>
+  <!-- Page metadata, fonts and styles -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
@@ -12,11 +23,17 @@
 </head>
 <body>
   <div class="page">
+    <!-- Title and the start-up check result -->
     <header class="masthead">
       <h1>US Aviation Performance Dashboard</h1>
       <p class="subtitle">U.S. DEPARTMENT OF TRANSPORTATION &middot; BUREAU OF TRANSPORTATION STATISTICS &middot; 2025</p>
+      <details class="health" id="health" data-state="wait">
+        <summary>Running start-up checks…</summary>
+        <ul></ul>
+      </details>
     </header>
 
+    <!-- Filters: month buttons and three dropdowns, built by dashboard.js -->
     <section class="filters" aria-label="Filters">
       <div class="months" id="months" role="group" aria-label="Month"></div>
       <div class="controls">
@@ -29,6 +46,7 @@
 
     <div class="notice" id="notice" role="status"></div>
 
+    <!-- Six KPI cards (k-*) and four charts (c-*), filled by dashboard.js -->
     <main class="board" id="board">
       <p class="loading" id="loading">Loading flight data…</p>
 
@@ -45,19 +63,24 @@
       <article class="kpi chart-card span-6" id="c-outcomes"></article>
     </main>
 
+    <!-- Flight network map. It has its own State / Airport finders and is
+         not driven by the dashboard filters above. -->
     <section class="map-section" aria-label="Flight Network Explorer">
       <div class="map-head">
         <h2>US Flight Network Explorer</h2>
       </div>
       <div class="map-frame-wrap">
-        <iframe class="map-frame" src="../network-explorer/index.html" title="Airway US domestic flight network explorer" loading="lazy"></iframe>
+        <iframe class="map-frame" src="../network-explorer/index.html" title="Airway US domestic flight network explorer"></iframe>
       </div>
     </section>
   </div>
   <div class="tip" id="tip" role="tooltip" hidden></div>
 
+  <!-- Order matters: data, then maths, then drawing, then checks -->
   <script src="data/flights-kpi.js"></script>
+  <script src="data/build-manifest.js"></script>
   <script src="kpi-engine.js"></script>
   <script src="dashboard.js"></script>
+  <script src="health-check.js"></script>
 </body>
 </html>
